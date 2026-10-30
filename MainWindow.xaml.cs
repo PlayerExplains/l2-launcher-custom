@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Windows;
@@ -66,7 +67,7 @@ public partial class MainWindow : Window
 
             var manifest = await _manifestService.LoadManifestAsync(ManifestUrl);
             var criticalFiles = manifest.Where(x => x.IsCritical).ToList();
-            var filesToDownload = GetOutdatedFiles(criticalFiles);
+            var filesToDownload = await GetOutdatedFilesAsync(criticalFiles);
 
             if (filesToDownload.Count == 0)
             {
@@ -97,7 +98,7 @@ public partial class MainWindow : Window
             SetBusy(true, "Checking files...");
 
             var manifest = await _manifestService.LoadManifestAsync(ManifestUrl);
-            var filesToDownload = GetOutdatedFiles(manifest);
+            var filesToDownload = await GetOutdatedFilesAsync(manifest);
 
             if (filesToDownload.Count == 0)
             {
@@ -118,19 +119,41 @@ public partial class MainWindow : Window
         }
     }
 
-    private List<ManifestFile> GetOutdatedFiles(IEnumerable<ManifestFile> manifestFiles)
+    private async Task<List<ManifestFile>> GetOutdatedFilesAsync(IReadOnlyList<ManifestFile> manifestFiles)
     {
         var root = AppContext.BaseDirectory;
-        var filesToDownload = new List<ManifestFile>();
+        SetProgressPercent(0);
 
-        foreach (var file in manifestFiles)
+        // Hashing reads every local file and must not run on the WPF UI thread.
+        var filesToDownload = await Task.Run(async () =>
         {
-            var localPath = Path.Combine(root, file.Path);
+            var outdatedFiles = new List<ManifestFile>();
+            var progressTimer = Stopwatch.StartNew();
 
-            if (!_hashService.IsFileValid(localPath, file.Hash))
-                filesToDownload.Add(file);
-        }
+            for (var index = 0; index < manifestFiles.Count; index++)
+            {
+                var file = manifestFiles[index];
 
+                // Limit UI updates for manifests containing many small files.
+                if (index == 0 || progressTimer.ElapsedMilliseconds >= 100)
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        ProgressText.Text = $"Checking [{index + 1}/{manifestFiles.Count}] {Path.GetFileName(file.Path)}";
+                        SetProgressPercent((double)index / manifestFiles.Count * 100.0);
+                    });
+                    progressTimer.Restart();
+                }
+
+                var localPath = Path.Combine(root, file.Path);
+                if (!_hashService.IsFileValid(localPath, file.Hash))
+                    outdatedFiles.Add(file);
+            }
+
+            return outdatedFiles;
+        });
+
+        SetProgressPercent(100);
         return filesToDownload;
     }
 
@@ -145,7 +168,7 @@ public partial class MainWindow : Window
         {
             currentFileIndex++;
 
-            ProgressText.Text = $"[{currentFileIndex}/{totalFiles}] {Path.GetFileName(file.Path)}";
+            ProgressText.Text = $"{statusPrefix} [{currentFileIndex}/{totalFiles}] {Path.GetFileName(file.Path)}";
 
             var localDestination = Path.Combine(AppContext.BaseDirectory, file.Path);
             var remoteCompressedPath = file.CompressedRemotePath.Replace('\\', '/');

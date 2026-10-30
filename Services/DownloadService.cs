@@ -20,7 +20,7 @@ public sealed class DownloadService
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
         {
             ["files"] = remoteCompressedPath
         });
@@ -30,19 +30,22 @@ public sealed class DownloadService
 
         await using var responseStream = await response.Content.ReadAsStreamAsync(cancellationToken);
 
-        var destinationDirectory = Path.GetDirectoryName(destinationFullPath);
-        if (!string.IsNullOrWhiteSpace(destinationDirectory))
-            Directory.CreateDirectory(destinationDirectory);
-
-        await using var outputFile = File.Create(destinationFullPath);
-
         using var bufferedInput = new MemoryStream();
         await responseStream.CopyToAsync(bufferedInput, cancellationToken);
         bufferedInput.Position = 0;
 
-        BZip2.Decompress(bufferedInput, outputFile, false);
+        // SharpZipLib decompression and disk writes are synchronous work.
+        await Task.Run(() =>
+        {
+            var destinationDirectory = Path.GetDirectoryName(destinationFullPath);
+            if (!string.IsNullOrWhiteSpace(destinationDirectory))
+                Directory.CreateDirectory(destinationDirectory);
 
-        if (outputFile.CanSeek)
-            progress?.Report(outputFile.Length);
+            using var outputFile = File.Create(destinationFullPath);
+            BZip2.Decompress(bufferedInput, outputFile, false);
+
+            if (outputFile.CanSeek)
+                progress?.Report(outputFile.Length);
+        }, cancellationToken);
     }
 }
